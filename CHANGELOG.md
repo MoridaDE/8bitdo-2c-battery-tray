@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.3.0 — 2027-01-02
+
+### Added
+- Distribution packages: the existing shell install, an Arch/CachyOS package,
+  an AUR recipe, and a Debian `.deb`.
+
+### Fixed
+- Cable and 2.4 GHz dongle share product id `310a` once the pad is on. Charging
+  is the pad on a USB port other than the remembered receiver, so a linked
+  dongle is no longer treated as the cable.
+
 ## v1.2.0 — 2026-11-01
 
 ### Fixed

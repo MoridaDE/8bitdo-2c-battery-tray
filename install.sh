@@ -15,7 +15,7 @@ install -m 0644 "$ROOT/src/combined_tray.py" "$SHARE/combined_tray.py"
 
 MMX_SHARE="${XDG_DATA_HOME:-$HOME/.local/share}/mmx200-battery-tray"
 COMBINED=0
-if [[ -f "$MMX_SHARE/backend.py" ]]; then
+if [[ -f "$MMX_SHARE/backend.py" || -f /usr/lib/mmx200-battery-tray/backend.py ]]; then
   COMBINED=1
 fi
 

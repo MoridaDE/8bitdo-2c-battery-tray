@@ -1,0 +1,16 @@
+Source: 8bitdo-2c-battery-tray
+Section: utils
+Priority: optional
+Maintainer: MoridaDE <MoridaDE@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Homepage: https://github.com/MoridaDE/8bitdo-2c-battery-tray
+Rules-Requires-Root: no
+
+Package: 8bitdo-2c-battery-tray
+Architecture: all
+Depends: ${misc:Depends}, python3, python3-pyqt6, python3-dbus
+Recommends: bluez
+Description: Battery tray for the 8BitDo Ultimate 2C wireless controller
+ StatusNotifier tray for the Ultimate 2C over Bluetooth, the USB cable, and
+ the 2.4 GHz receiver. Live battery percentage is available over Bluetooth GATT.

@@ -40,6 +40,8 @@ ohne Live-%. Vollständig KI-generiert (Cursor Agent), Feedback durch Morida.
 
 ## Installation
 
+Shell install on CachyOS, Arch, and other desktops (user prefix, `~/.local`):
+
 ```bash
 git clone https://github.com/MoridaDE/8bitdo-2c-battery-tray.git
 cd 8bitdo-2c-battery-tray
@@ -47,6 +49,27 @@ pip install --user -r requirements.txt
 ./install.sh
 sudo cp packaging/71-8bitdo-2c-hidraw.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger
+```
+
+Arch / CachyOS package from a checkout:
+
+```bash
+./packaging/build-arch.sh
+sudo pacman -U dist/8bitdo-2c-battery-tray-1.3.0-1-any.pkg.tar.zst
+systemctl --user daemon-reload
+systemctl --user enable --now 8bitdo-2c-battery-tray.service
+```
+
+The AUR recipe is `packaging/aur/PKGBUILD`. It expects the `v1.3.0` tag.
+If the MMX tray is also installed, leave this unit disabled; MMX hosts the combined icon.
+
+Debian package:
+
+```bash
+./packaging/build-deb.sh
+sudo apt install ./dist/8bitdo-2c-battery-tray_1.3.0-1_all.deb
+systemctl --user daemon-reload
+systemctl --user enable --now 8bitdo-2c-battery-tray.service
 ```
 
 ```bash
