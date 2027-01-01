@@ -66,12 +66,20 @@ class EightBitDo2CBackend:
 
     USB XInput (2dc8:310a) is recognized by xpad but does not expose battery %
     or charge bit on this model (no power_supply, silent interrupt EP). Live %
-    only via Bluetooth GATT. Cable presence ⇒ treat as charging/powered.
+    only via Bluetooth GATT.
+
+    Cable and dongle advertise the same product id once the pad is on. They
+    stay one logical controller: the dongle is whatever sits on the receiver's
+    USB port (idle 2dc8:301c, or 310a after the pad links). A 2dc8 device on
+    any other port is the pad itself on the USB cable, and that is charging.
     """
 
     VID = 0x2DC8
     IDLE_PID = 0x301C  # 2.4 GHz receiver, pad off / not linked
-    USB_PID = 0x310A  # USB cable (XInput / charging)
+    USB_PID = 0x310A  # pad on the cable, and also the dongle once the pad links
+    RECEIVER_SERIAL_PATH = os.path.expanduser(
+        "~/.config/8bitdo-2c-battery/receiver_serial"
+    )
     LAST_BT_PATH = os.path.expanduser("~/.config/8bitdo-2c-battery/last_bt")
     ESTIMATE_PATH = os.path.expanduser("~/.config/8bitdo-2c-battery/estimate")
     SAMPLES_PATH = os.path.expanduser("~/.config/8bitdo-2c-battery/charge_samples.json")
@@ -85,30 +93,96 @@ class EightBitDo2CBackend:
         self._last_hid_pct: Optional[int] = None
         self._last_charging: Optional[bool] = None
         self._bt_recent: list[tuple[float, int]] = []  # (ts, pct) for stability
+        self._rx_serial = ""
+        self._rx_port = ""
 
-    def _devices(self) -> list[tuple[int, int, str]]:
-        return [(v, p, n) for v, p, n in _usb_ids() if v == self.VID]
-
-    def usb_cable_present(self) -> bool:
-        return any(p == self.USB_PID for _, p, _ in self._devices())
-
-    def receiver_present(self) -> bool:
-        """2.4 GHz dongle plugged (idle or active), not the USB cable."""
-        return any(p != self.USB_PID for _, p, _ in self._devices())
-
-    def dongle_present(self) -> bool:
-        return self.receiver_present() or self.usb_cable_present()
-
-    def pad_linked_dongle(self) -> bool:
-        """True when pad is linked over 2.4 GHz (not USB cable, not idle RX)."""
-        for _, pid, name in self._devices():
-            if pid in (self.IDLE_PID, self.USB_PID):
+    def _devices(self) -> list[tuple[int, str, str, str]]:
+        """``(pid, product, serial, usb_port)`` for every 8BitDo USB device."""
+        out: list[tuple[int, str, str, str]] = []
+        for path in glob.glob("/sys/bus/usb/devices/*/idVendor"):
+            root = os.path.dirname(path)
+            try:
+                vid = int(open(f"{root}/idVendor", encoding="utf-8").read().strip(), 16)
+                if vid != self.VID:
+                    continue
+                pid = int(open(f"{root}/idProduct", encoding="utf-8").read().strip(), 16)
+            except (OSError, ValueError):
                 continue
-            # Any other 2dc8 PID = active wireless receiver / pad
-            return True
-        if self.usb_cable_present():
-            # xpad also creates "Ultimate 2C Wireless Controller" — ignore for RF
-            return False
+            product = ""
+            serial = ""
+            try:
+                product = open(f"{root}/product", encoding="utf-8", errors="replace").read().strip()
+            except OSError:
+                pass
+            try:
+                serial = open(f"{root}/serial", encoding="utf-8", errors="replace").read().strip()
+            except OSError:
+                pass
+            out.append((pid, product, serial, os.path.basename(root)))
+        return out
+
+    def _remember_receiver(self, serial: str, port: str) -> None:
+        if not serial and not port:
+            return
+        if serial == self._rx_serial and port == getattr(self, "_rx_port", ""):
+            return
+        if serial:
+            self._rx_serial = serial
+        if port:
+            self._rx_port = port
+        try:
+            os.makedirs(os.path.dirname(self.RECEIVER_SERIAL_PATH), exist_ok=True)
+            with open(self.RECEIVER_SERIAL_PATH, "w", encoding="utf-8") as fh:
+                fh.write(f"{self._rx_serial} {getattr(self, '_rx_port', '')}\n")
+        except OSError:
+            pass
+
+    def _receiver_identity(self) -> tuple[str, str]:
+        for pid, name, serial, port in self._devices():
+            if "idle" in name.lower() or (
+                pid == self.IDLE_PID and (not self._rx_port or port == self._rx_port)
+            ):
+                if serial or port:
+                    self._remember_receiver(serial, port)
+                if serial or self._rx_port:
+                    return self._rx_serial, getattr(self, "_rx_port", port)
+        if self._rx_serial or getattr(self, "_rx_port", ""):
+            return self._rx_serial, getattr(self, "_rx_port", "")
+        try:
+            parts = open(self.RECEIVER_SERIAL_PATH, encoding="utf-8").read().split()
+        except OSError:
+            parts = []
+        self._rx_serial = parts[0] if parts else ""
+        self._rx_port = parts[1] if len(parts) > 1 else ""
+        return self._rx_serial, self._rx_port
+
+    def _flags(self) -> tuple[bool, bool, bool]:
+        """``(usb_cable, receiver_present, pad_linked_over_2_4ghz)``.
+
+        Bluetooth, the USB cable and the dongle are one pad. The dongle is
+        the device on the receiver port. Anything else from this vendor is
+        the pad on the cable.
+        """
+        rx_serial, rx_port = self._receiver_identity()
+        cable = False
+        receiver = False
+        linked = False
+        for pid, name, serial, port in self._devices():
+            on_stick = (bool(rx_port) and port == rx_port) or (
+                bool(rx_serial) and serial == rx_serial
+            )
+            looks_idle = "idle" in name.lower() or (pid == self.IDLE_PID and on_stick)
+            if looks_idle or (pid == self.IDLE_PID and not rx_port and not rx_serial):
+                receiver = True
+                self._remember_receiver(serial, port)
+                continue
+            if on_stick:
+                receiver = True
+                linked = True
+                continue
+            cable = True
+        if linked or cable:
+            return cable, receiver, linked
         for path in glob.glob("/sys/class/input/input*/name"):
             try:
                 name = open(path, encoding="utf-8").read().strip().lower()
@@ -117,9 +191,26 @@ class EightBitDo2CBackend:
             if "8bitdo" not in name and "ultimate 2c" not in name:
                 continue
             if "idle" in name:
+                receiver = True
                 continue
-            return True
-        return False
+            linked = True
+            receiver = True
+        return cable, receiver, linked
+
+    def usb_cable_present(self) -> bool:
+        return self._flags()[0]
+
+    def receiver_present(self) -> bool:
+        """2.4 GHz dongle plugged (idle or active), not the USB cable."""
+        return self._flags()[1]
+
+    def dongle_present(self) -> bool:
+        cable, receiver, _linked = self._flags()
+        return receiver or cable
+
+    def pad_linked_dongle(self) -> bool:
+        """True when the pad is linked over 2.4 GHz, not merely on the USB cable."""
+        return self._flags()[2]
 
     def _is_usb_bt_spike(self, pct: int) -> bool:
         """Bogus GATT jump when enabling BT while USB cable still plugged.
@@ -468,14 +559,16 @@ class EightBitDo2CBackend:
                 detail="Weder Bluetooth noch Receiver/USB",
             )
 
-        # USB cable: xpad sees the pad, but Ultimate 2C exposes no battery over USB
-        # (no power_supply, no HID % on 2dc8:310a). Live % only via Bluetooth GATT.
-        if usb and not linked:
-            detail = "USB · lädt (~2h-Schätzung, kein Voll-Signal)"
+        # Same pad on the cable. No live % on this USB id; the estimate
+        # keeps counting from the wireless/BT level instead of starting over.
+        if usb:
+            detail = "USB-Kabel · lädt (~2h-Schätzung, kein Voll-Signal)"
             if last_bt is not None:
-                detail += f" · Start BT {last_bt[0]}%"
-            if receiver:
-                detail += " · 2.4-GHz-Dongle idle"
+                detail += f" · Stand BT {last_bt[0]}%"
+            if linked:
+                detail += " · Funkstick verbunden"
+            elif receiver:
+                detail += " · Funkstick idle"
             return DeviceSnapshot(
                 name="8BitDo 2C",
                 dongle=True,
@@ -488,42 +581,40 @@ class EightBitDo2CBackend:
 
         ps = self._power_supply_pct()
         if ps is not None and linked:
-            pct, charging = ps
+            pct, _charging = ps
             return DeviceSnapshot(
                 name="8BitDo 2C",
                 dongle=receiver,
                 connected=True,
                 percentage=pct,
-                charging=charging,
+                charging=None,
                 source="hid",
-                detail="Kernel power_supply",
+                detail="2.4 GHz · Kernel power_supply",
             )
 
         hid = self.probe_hid_battery()
         if hid is not None and linked:
-            pct, charging = hid
+            pct, _charging = hid
             return DeviceSnapshot(
                 name="8BitDo 2C",
                 dongle=receiver,
                 connected=True,
                 percentage=pct,
-                charging=charging,
+                charging=None,
                 source="hid",
-                detail="HID-Telemetrie (2.4 GHz)",
+                detail="2.4 GHz · HID-Telemetrie",
             )
 
         if linked:
             detail = "2.4 GHz · kein Live-% (Schätzung)"
             if last_bt is not None:
                 detail += f" · kalibriert von BT {last_bt[0]}%"
-            if usb:
-                detail += " · + USB"
             return DeviceSnapshot(
                 name="8BitDo 2C",
                 dongle=receiver or usb,
                 connected=True,
                 percentage=None,
-                charging=True if usb else None,
+                charging=None,
                 source="none",
                 detail=detail,
             )
